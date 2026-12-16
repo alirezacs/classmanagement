@@ -14,10 +14,13 @@ export async function teacherDashboard(userId: string, now = new Date()) {
 }
 
 export async function studentDashboard(userId: string, now = new Date()) {
-  const enrollmentWhere = { studentId: userId, status: "ACTIVE" as const, class: { status: { not: "ARCHIVED" as const } } };
-  const [enrollments, upcomingSessions] = await Promise.all([
+  const enrollmentWhere = { studentId: userId, status: "ACTIVE" as const };
+  const [enrollments, upcomingSessions, releasedGrades, certificates] = await Promise.all([
     db.enrollment.findMany({ where: enrollmentWhere, orderBy: { updatedAt: "desc" }, include: { class: { select: { id: true, title: true, description: true, timeZone: true, owner: { select: { name: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } } } } } } } }),
     db.classSession.findMany({ where: { class: { enrollments: { some: { studentId: userId, status: "ACTIVE" } } }, status: { not: "CANCELLED" }, startsAt: { gte: now } }, orderBy: { startsAt: "asc" }, take: 6, include: { class: { select: { id: true, title: true, timeZone: true } } } }),
+    db.enrollment.findMany({ where: { studentId: userId, status: "ACTIVE", finalGrade: { not: null }, gradeReleasedAt: { not: null } }, orderBy: { gradeReleasedAt: "desc" }, select: { id: true, finalGrade: true, gradeReleasedAt: true, class: { select: { id: true, title: true, timeZone: true, status: true } } } }),
+    db.certificate.findMany({ where: { enrollment: { studentId: userId, status: "ACTIVE" } }, orderBy: { createdAt: "desc" }, select: { id: true, enrollmentId: true, fileName: true, mimeType: true, size: true, createdAt: true, class: { select: { id: true, title: true, timeZone: true, status: true } } } }),
   ]);
-  return { enrollments, enrolledClassCount: enrollments.length, upcomingSessions };
+  const grades = releasedGrades.flatMap((item) => item.finalGrade === null || item.gradeReleasedAt === null ? [] : [{ id: item.id, finalGrade: item.finalGrade, gradeReleasedAt: item.gradeReleasedAt, class: item.class }]);
+  return { enrollments, enrolledClassCount: enrollments.length, upcomingSessions, releasedGrades: grades, certificates };
 }

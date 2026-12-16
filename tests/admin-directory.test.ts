@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/server/authorization", () => ({ requirePermission: vi.fn(async () => ({ permissions: mocks.permissions })) }));
 vi.mock("@/server/services/admin", () => ({ listUsers: mocks.listUsers, listRoles: mocks.listRoles, listAllClasses: mocks.listAllClasses }));
-vi.mock("@/server/db", () => ({ db: { user: { findMany: vi.fn(async () => mocks.teachers) }, role: { findUnique: vi.fn(async () => null) } } }));
+vi.mock("@/server/db", () => ({ db: { user: { findMany: vi.fn(async () => mocks.teachers) }, role: { findUnique: vi.fn(async () => null) }, department: { findMany: vi.fn(async () => []) } } }));
 vi.mock("next/link", () => ({ default: "a" }));
 vi.mock("lucide-react", () => ({ ArrowUpRight: "svg", ArrowLeft: "svg", BookOpen: "svg", GraduationCap: "svg", Search: "svg", Users: "svg" }));
 vi.mock("@/components/ui/button", () => ({ Button: "button" }));

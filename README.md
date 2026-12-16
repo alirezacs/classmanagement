@@ -20,7 +20,7 @@ npm run db:seed
 npm run dev
 ```
 
-For local PostgreSQL, use `sslmode=disable` in both database URLs. Local authentication defaults to `EMAIL_MODE=local`: after registering, open `http://localhost:3000/api/dev/email-inbox`, copy the verification link from the JSON response, and open it in the browser. The mailbox is process-local and is cleared when the dev server restarts. Production must use `EMAIL_MODE=resend` with a verified sender.
+For local PostgreSQL, use `sslmode=disable` in both database URLs. Local authentication defaults to `EMAIL_PROVIDER=local`: after registering, open `http://localhost:3000/api/dev/email-inbox`, copy the verification link from the JSON response, and open it in the browser. The mailbox is process-local and is cleared when the dev server restarts. Production must use `EMAIL_PROVIDER=resend` with a verified sender, or `EMAIL_PROVIDER=smtp` with a real SMTP relay such as Gmail.
 
 The seed is idempotent, uses only `example.test` identities, never deletes existing records, and refuses production use unless `ALLOW_DEVELOPMENT_SEED=true` is explicitly set.
 

@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Activity, BookOpen, LayoutDashboard, LogOut, Menu, Shield, Users, X } from "lucide-react";
+import { Activity, BookOpen, Building2, LayoutDashboard, LogOut, Menu, Shield, Users, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { authClient } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,7 @@ const allNav = [
   { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true, permission: "admin.access" },
   { href: "/admin/users", label: "Users", icon: Users, permission: "users.read" },
   { href: "/admin/roles", label: "Roles & permissions", icon: Shield, permission: "roles.read" },
+  { href: "/admin/departments", label: "Departments", icon: Building2, permission: "departments.read" },
   { href: "/admin/classes", label: "Classes", icon: BookOpen, permission: "classes.read.all" },
   { href: "/admin/audit", label: "Audit trail", icon: Activity, permission: "audit.read" },
 ];

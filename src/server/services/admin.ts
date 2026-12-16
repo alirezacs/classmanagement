@@ -7,6 +7,8 @@ import { writeAudit } from "@/server/audit";
 import { AccessDeniedError, hasPermission, requirePermission, type AuthorizationContext } from "@/server/authorization";
 import { canDelegate, isAccessManager, isPermissionKey, PERMISSIONS, type PermissionKey } from "@/server/permissions";
 import { classInput, pageInput, updateClassInput } from "@/server/services/classes";
+import { assertDepartmentId, resolveDepartmentId } from "@/server/services/departments";
+import { cleanupSessionFileBatchRecords } from "@/server/services/session-files";
 
 export class AdminOperationError extends Error { override readonly name = "AdminOperationError"; }
 const roleInput = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(500).nullable().optional() });
@@ -95,26 +97,43 @@ export async function setUserDisabled(userId: string, disabled: boolean, reason?
 }
 export async function deleteUser(userId: string) {
   const context = await actor("users.delete"); if (context.id === userId) throw new AdminOperationError("You cannot delete your own account");
-  return db.$transaction(async (tx) => { const user = await tx.user.findUnique({ where: { id: userId }, select: { email: true, _count: { select: { ownedClasses: true, enrollments: true, invitationsSent: true } } } }); if (!user) throw new AdminOperationError("User not found"); const dependencies = user._count; if (dependencies.ownedClasses || dependencies.enrollments || dependencies.invitationsSent) throw new AdminOperationError("This user has retained class history. Deactivate the account, or reassign owned classes and resolve related records before permanent deletion."); await tx.user.delete({ where: { id: userId } }); await assertAccessManagerExists(tx); await writeAudit({ actorId: context.id, action: "user.delete", targetType: "User", targetId: userId, details: { email: user.email } }, tx); return { deleted: true }; }, { isolationLevel: "Serializable" });
+  const batches = await db.sessionFileBatch.findMany({ where: { class: { ownerId: userId } }, select: { id: true, status: true, storagePath: true } });
+  const result = await db.$transaction(async (tx) => {
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true, email: true } });
+    if (!user) throw new AdminOperationError("User not found");
+    // Cascade: remove every record that depends on this user so the account can be
+    // permanently deleted instead of being blocked by retained class history.
+    await tx.invitation.deleteMany({ where: { invitedById: userId } });
+    await tx.enrollment.deleteMany({ where: { studentId: userId } });
+    await tx.class.deleteMany({ where: { ownerId: userId } });
+    await tx.user.delete({ where: { id: userId } });
+    await assertAccessManagerExists(tx);
+    await writeAudit({ actorId: context.id, action: "user.delete", targetType: "User", targetId: userId, details: { email: user.email } }, tx);
+    return { deleted: true };
+  }, { isolationLevel: "Serializable" });
+  await cleanupSessionFileBatchRecords(batches);
+  return result;
 }
 
 export async function listAllClasses(query: unknown) {
-  await actor("classes.read.all"); const { page, pageSize, search } = pageInput.parse(query); const input = z.object({ teacherId: z.string().optional(), status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional() }).parse(query);
-  const where: Prisma.ClassWhereInput = { ...(input.teacherId ? { ownerId: input.teacherId } : {}), ...(input.status ? { status: input.status } : {}), ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" } }, { description: { contains: search, mode: "insensitive" } }, { owner: { name: { contains: search, mode: "insensitive" } } }] } : {}) };
-  const [items, total] = await db.$transaction([db.class.findMany({ where, orderBy: [{ owner: { name: "asc" } }, { updatedAt: "desc" }], skip: (page - 1) * pageSize, take: pageSize, include: { owner: { select: { id: true, name: true, email: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } }, classSessions: true } } } }), db.class.count({ where })]); return { items, total, page, pageSize };
+  await actor("classes.read.all"); const { page, pageSize, search } = pageInput.parse(query); const input = z.object({ teacherId: z.string().optional(), departmentId: z.string().optional(), status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional() }).parse(query);
+  const where: Prisma.ClassWhereInput = { ...(input.teacherId ? { ownerId: input.teacherId } : {}), ...(input.departmentId ? { departmentId: input.departmentId } : {}), ...(input.status ? { status: input.status } : {}), ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" } }, { description: { contains: search, mode: "insensitive" } }, { owner: { name: { contains: search, mode: "insensitive" } } }] } : {}) };
+  const [items, total] = await db.$transaction([db.class.findMany({ where, orderBy: [{ owner: { name: "asc" } }, { updatedAt: "desc" }], skip: (page - 1) * pageSize, take: pageSize, include: { owner: { select: { id: true, name: true, email: true } }, department: { select: { id: true, code: true, name: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } }, classSessions: true } } } }), db.class.count({ where })]); return { items, total, page, pageSize };
 }
 export async function createClassForTeacher(input: unknown) {
   const context = await actor("classes.create.any"); const value = classInput.and(z.object({ ownerId: z.string().min(1) })).parse(input); const teacher = await db.user.findFirst({ where: { id: value.ownerId, disabledAt: null, roles: { some: { role: { key: "teacher" } } } } }); if (!teacher) throw new AdminOperationError("Select an active user with the Teacher role");
-  return db.$transaction(async (tx) => { const item = await tx.class.create({ data: { ownerId: value.ownerId, title: value.title, description: value.description ?? null, timeZone: value.timeZone, startsOn: value.startsOn ?? null, endsOn: value.endsOn ?? null } }); await writeAudit({ actorId: context.id, action: "class.create.admin", targetType: "Class", targetId: item.id, details: { ownerId: item.ownerId } }, tx); return item; });
+  const departmentId = await resolveDepartmentId(value.departmentId);
+  return db.$transaction(async (tx) => { const item = await tx.class.create({ data: { departmentId, ownerId: value.ownerId, title: value.title, description: value.description ?? null, timeZone: value.timeZone, startsOn: value.startsOn ?? null, endsOn: value.endsOn ?? null } }); await writeAudit({ actorId: context.id, action: "class.create.admin", targetType: "Class", targetId: item.id, details: { ownerId: item.ownerId, departmentId } }, tx); return item; });
 }
 export async function updateAnyClass(classId: string, input: unknown) {
   const context = await actor("classes.update.any"); const value = updateClassInput.and(z.object({ ownerId: z.string().optional() })).parse(input); const existing = await db.class.findUniqueOrThrow({ where: { id: classId } }); if (value.ownerId && value.ownerId !== existing.ownerId) { const teacher = await db.user.findFirst({ where: { id: value.ownerId, disabledAt: null, roles: { some: { role: { key: "teacher" } } } } }); if (!teacher) throw new AdminOperationError("The new owner must be an active Teacher"); }
-  return db.$transaction(async (tx) => { const item = await tx.class.update({ where: { id: classId }, data: Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) }); if (item.ownerId !== existing.ownerId) await writeAudit({ actorId: context.id, action: "class.owner.update", targetType: "Class", targetId: classId, details: { previousOwnerId: existing.ownerId, ownerId: item.ownerId } }, tx); else await writeAudit({ actorId: context.id, action: "class.update.admin", targetType: "Class", targetId: classId, details: { fields: Object.keys(value) } }, tx); return item; });
+  const departmentId = value.departmentId !== undefined ? await assertDepartmentId(value.departmentId) : undefined;
+  return db.$transaction(async (tx) => { const item = await tx.class.update({ where: { id: classId }, data: Object.fromEntries(Object.entries({ ...value, ...(departmentId !== undefined ? { departmentId } : {}) }).filter(([, field]) => field !== undefined)) }); if (item.ownerId !== existing.ownerId) await writeAudit({ actorId: context.id, action: "class.owner.update", targetType: "Class", targetId: classId, details: { previousOwnerId: existing.ownerId, ownerId: item.ownerId } }, tx); else await writeAudit({ actorId: context.id, action: "class.update.admin", targetType: "Class", targetId: classId, details: { fields: Object.keys(value) } }, tx); return item; });
 }
 export async function listAudit(query: unknown) {
   await actor("audit.read"); const { page, pageSize } = pageInput.parse(query); const input = z.object({ action: z.string().trim().max(100).optional(), actorId: z.string().optional(), targetType: z.string().max(80).optional() }).parse(query); const where: Prisma.AuditLogWhereInput = { ...(input.action ? { action: { contains: input.action, mode: "insensitive" } } : {}), ...(input.actorId ? { actorId: input.actorId } : {}), ...(input.targetType ? { targetType: input.targetType } : {}) }; const [items, total] = await db.$transaction([db.auditLog.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { actor: { select: { name: true, email: true } } } }), db.auditLog.count({ where })]); return { items, total, page, pageSize };
 }
 export async function adminSummary() {
   const context = await requirePermission("admin.access"); const can = (key: PermissionKey) => hasPermission(context, key);
-  const [users, classes, roles, pendingInvitations, recentAudit] = await Promise.all([can("users.read") ? db.user.count() : null, can("classes.read.all") ? db.class.count() : null, can("roles.read") ? db.role.count() : null, can("classes.read.all") ? db.invitation.count({ where: { status: "PENDING" } }) : null, can("audit.read") ? db.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: { actor: { select: { name: true } } } }) : []]); return { users, classes, roles, pendingInvitations, recentAudit };
+  const [users, classes, roles, pendingInvitations, departments, recentAudit] = await Promise.all([can("users.read") ? db.user.count() : null, can("classes.read.all") ? db.class.count() : null, can("roles.read") ? db.role.count() : null, can("classes.read.all") ? db.invitation.count({ where: { status: "PENDING" } }) : null, can("departments.read") ? db.department.count() : null, can("audit.read") ? db.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: { actor: { select: { name: true } } } }) : []]); return { users, classes, roles, pendingInvitations, departments, recentAudit };
 }

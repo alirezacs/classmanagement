@@ -10,8 +10,10 @@ Configure these for the appropriate Vercel environment:
 - `DATABASE_URL_POOLED`: pooled PostgreSQL connection used by the application at runtime.
 - `BETTER_AUTH_SECRET`: at least 32 random bytes.
 - `BETTER_AUTH_URL` and `NEXT_PUBLIC_APP_URL`: the deployed HTTPS origin.
-- `EMAIL_MODE=resend`, `RESEND_API_KEY`, and `EMAIL_FROM` for production email.
+- `EMAIL_PROVIDER=resend` with `RESEND_API_KEY` and a verified `EMAIL_FROM`, or `EMAIL_PROVIDER=smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM`. Gmail SMTP requires an App Password and roughly 500 recipients per day.
 - `REQUIRE_EMAIL_VERIFICATION=true` unless intentionally changed.
+- `PUTER_AUTH_TOKEN`: Puter account auth token used by the server to store session file ZIP archives in Puter (create it from the Puter dashboard). Files are stored in the single account that owns this token; that account's Puter storage/egress allowance applies. Keep it secret and never expose it to the browser.
+- Rate limiting: `RATE_LIMIT_ENABLED=true` (set `false` to disable), `RATE_LIMIT_MULTIPLIER=1` (scales every limit; `0` disables), plus optional per-endpoint windows/max values documented in `.env.example`.
 
 Hosted PostgreSQL URLs should require TLS. Do not expose direct or pooled connection strings as `NEXT_PUBLIC_*` variables.
 

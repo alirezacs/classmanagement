@@ -5,44 +5,49 @@ import { hashPassword } from "@better-auth/utils/password";
 import { db } from "@/server/db";
 import type { EnrollmentStatus } from "@/generated/prisma/enums";
 import { AccessDeniedError, hasPermission, requireActiveEnrollment, requireAuthorizationContext, requireClassAccess, requireClassScopedPermission } from "@/server/authorization";
+import { assertDepartmentId, resolveDepartmentId } from "@/server/services/departments";
 
-const classFields = z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().max(5000).nullable().optional(), timeZone: z.string().trim().min(1).max(80), startsOn: z.coerce.date().nullable().optional(), endsOn: z.coerce.date().nullable().optional() });
+const classFields = z.object({ departmentId: z.string().trim().min(1).optional(), title: z.string().trim().min(1).max(160), description: z.string().trim().max(5000).nullable().optional(), timeZone: z.string().trim().min(1).max(80), startsOn: z.coerce.date().nullable().optional(), endsOn: z.coerce.date().nullable().optional() });
 export const classInput = classFields.superRefine((value, ctx) => { if (value.startsOn && value.endsOn && value.endsOn < value.startsOn) ctx.addIssue({ code: "custom", path: ["endsOn"], message: "End date must be after start date" }); });
 export const updateClassInput = classFields.partial().extend({ status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional() }).superRefine((value, ctx) => { if (value.startsOn && value.endsOn && value.endsOn < value.startsOn) ctx.addIssue({ code: "custom", path: ["endsOn"], message: "End date must be after start date" }); });
 export const pageInput = z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), search: z.string().trim().max(100).default("") });
 const manualStudentInput = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(320), temporaryPassword: z.string().min(8).max(128).optional() });
 
-function archivedWriteDenied(status: string): never { if (status === "ARCHIVED") throw new AccessDeniedError("Not found"); throw new Error("Unexpected class status"); }
+function archivedWriteDenied(status: string): void { if (status === "ARCHIVED") throw new AccessDeniedError("Not found"); }
 
 export async function listOwnedClasses(userId: string, query: unknown) {
   const context = await requireAuthorizationContext(); if (context.id !== userId || !hasPermission(context, "classes.read.own")) throw new AccessDeniedError("Not found");
   const { page, pageSize, search } = pageInput.parse(query);
   const where = { ownerId: userId, ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" as const } }, { description: { contains: search, mode: "insensitive" as const } }] } : {}) };
-  const [items, total] = await db.$transaction([db.class.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { _count: { select: { enrollments: { where: { status: "ACTIVE" } } } } } }), db.class.count({ where })]);
-  return { items: items.map((item) => ({ id: item.id, title: item.title, description: item.description, status: item.status, timeZone: item.timeZone, startsOn: item.startsOn, endsOn: item.endsOn, updatedAt: item.updatedAt, studentCount: item._count.enrollments })), page, pageSize, total };
+  const [items, total] = await db.$transaction([db.class.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { department: { select: { code: true, name: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } } } } } }), db.class.count({ where })]);
+  return { items: items.map((item) => ({ id: item.id, title: item.title, description: item.description, status: item.status, timeZone: item.timeZone, startsOn: item.startsOn, endsOn: item.endsOn, updatedAt: item.updatedAt, department: item.department, studentCount: item._count.enrollments })), page, pageSize, total };
 }
 
 export async function listStudentClasses(userId: string, query: unknown) {
   const context = await requireAuthorizationContext(); if (context.id !== userId || !hasPermission(context, "classes.read.enrolled")) throw new AccessDeniedError("Not found");
   const { page, pageSize, search } = pageInput.parse(query);
-  const where = { studentId: userId, status: "ACTIVE" as const, class: { status: { not: "ARCHIVED" as const }, ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" as const } }, { description: { contains: search, mode: "insensitive" as const } }] } : {}) } };
-  const [items, total] = await db.$transaction([db.enrollment.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { class: { include: { owner: { select: { name: true, image: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } } } } } } } }), db.enrollment.count({ where })]);
-  return { items: items.map((item) => ({ id: item.class.id, title: item.class.title, description: item.class.description, status: item.class.status, timeZone: item.class.timeZone, teacher: item.class.owner, studentCount: item.class._count.enrollments })), page, pageSize, total };
+  const where = { studentId: userId, status: "ACTIVE" as const, class: { ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" as const } }, { description: { contains: search, mode: "insensitive" as const } }] } : {}) } };
+  const [items, total] = await db.$transaction([db.enrollment.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { class: { include: { department: { select: { code: true, name: true } }, owner: { select: { name: true, image: true } }, _count: { select: { enrollments: { where: { status: "ACTIVE" } } } } } } } }), db.enrollment.count({ where })]);
+  return { items: items.map((item) => ({ id: item.class.id, title: item.class.title, description: item.class.description, status: item.class.status, timeZone: item.class.timeZone, department: item.class.department, teacher: item.class.owner, studentCount: item.class._count.enrollments })), page, pageSize, total };
 }
 
-export async function createClass(userId: string, input: unknown) { const context = await requireAuthorizationContext(); if (context.id !== userId || !hasPermission(context, "classes.create.own")) throw new AccessDeniedError("Not found"); const value = classInput.parse(input); return db.class.create({ data: { title: value.title, timeZone: value.timeZone, ownerId: userId, status: "DRAFT", ...(value.description !== undefined ? { description: value.description } : {}), ...(value.startsOn !== undefined ? { startsOn: value.startsOn } : {}), ...(value.endsOn !== undefined ? { endsOn: value.endsOn } : {}) } }); }
+export async function createClass(userId: string, input: unknown) { const context = await requireAuthorizationContext(); if (context.id !== userId || !hasPermission(context, "classes.create.own")) throw new AccessDeniedError("Not found"); const value = classInput.parse(input); const departmentId = await resolveDepartmentId(value.departmentId); return db.class.create({ data: { departmentId, title: value.title, timeZone: value.timeZone, ownerId: userId, status: "DRAFT", ...(value.description !== undefined ? { description: value.description } : {}), ...(value.startsOn !== undefined ? { startsOn: value.startsOn } : {}), ...(value.endsOn !== undefined ? { endsOn: value.endsOn } : {}) } }); }
 
 export async function updateOwnedClass(userId: string, classId: string, input: unknown) {
   const existing = await requireClassScopedPermission(userId, classId, "classes.update.own", "classes.update.any"); archivedWriteDenied(existing.status);
   const value = updateClassInput.parse(input);
+  if (value.departmentId !== undefined) await assertDepartmentId(value.departmentId);
   const data = Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
   return db.class.update({ where: { id: classId }, data });
 }
 
 export async function getClassSummary(userId: string, classId: string) {
   const access = await requireClassAccess(userId, classId);
-  const counts = await db.enrollment.groupBy({ by: ["status"], where: { classId }, _count: { _all: true } });
-  return { id: access.classRecord.id, title: access.classRecord.title, description: access.classRecord.description, status: access.classRecord.status, timeZone: access.classRecord.timeZone, startsOn: access.classRecord.startsOn, endsOn: access.classRecord.endsOn, role: access.role, enrollmentCounts: Object.fromEntries(counts.map((item) => [item.status, item._count._all])) };
+  const [counts, department] = await Promise.all([
+    db.enrollment.groupBy({ by: ["status"], where: { classId }, _count: { _all: true } }),
+    db.department.findUnique({ where: { id: access.classRecord.departmentId }, select: { id: true, code: true, name: true } }),
+  ]);
+  return { id: access.classRecord.id, title: access.classRecord.title, description: access.classRecord.description, status: access.classRecord.status, timeZone: access.classRecord.timeZone, startsOn: access.classRecord.startsOn, endsOn: access.classRecord.endsOn, role: access.role, department, enrollmentCounts: Object.fromEntries(counts.map((item) => [item.status, item._count._all])) };
 }
 
 export async function listClassRoster(userId: string, classId: string, query: unknown) {

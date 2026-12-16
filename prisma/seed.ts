@@ -57,15 +57,21 @@ async function seed() {
       create: { userId: initialAdmin.id, roleId: "role_admin", assignedById: initialAdmin.id },
     });
 
+    await tx.department.upsert({
+      where: { code: "ICT" },
+      update: { name: "ICT", description: "Information and Communication Technology", managerId: initialAdmin.id },
+      create: { id: "dept_ict", code: "ICT", name: "ICT", description: "Information and Communication Technology", managerId: initialAdmin.id },
+    });
+
     await tx.class.upsert({
       where: { id: "seed_class_physics" },
-      update: { title: "Foundations of Physics", ownerId: users[0].id },
-      create: { id: "seed_class_physics", ownerId: users[0].id, title: "Foundations of Physics", description: "Mechanics, measurement, and scientific reasoning.", status: "ACTIVE", timeZone: "Asia/Tehran", startsOn: new Date("2026-09-01T00:00:00.000Z"), endsOn: new Date("2027-01-20T00:00:00.000Z") },
+      update: { title: "Foundations of Physics", ownerId: users[0].id, departmentId: "dept_ict" },
+      create: { id: "seed_class_physics", ownerId: users[0].id, departmentId: "dept_ict", title: "Foundations of Physics", description: "Mechanics, measurement, and scientific reasoning.", status: "ACTIVE", timeZone: "Asia/Tehran", startsOn: new Date("2026-09-01T00:00:00.000Z"), endsOn: new Date("2027-01-20T00:00:00.000Z") },
     });
     await tx.class.upsert({
       where: { id: "seed_class_writing" },
-      update: { title: "Academic Writing Studio", ownerId: users[1].id },
-      create: { id: "seed_class_writing", ownerId: users[1].id, title: "Academic Writing Studio", description: "Research, structure, revision, and peer review.", status: "ACTIVE", timeZone: "Europe/London", startsOn: new Date("2026-09-10T00:00:00.000Z"), endsOn: new Date("2027-02-10T00:00:00.000Z") },
+      update: { title: "Academic Writing Studio", ownerId: users[1].id, departmentId: "dept_ict" },
+      create: { id: "seed_class_writing", ownerId: users[1].id, departmentId: "dept_ict", title: "Academic Writing Studio", description: "Research, structure, revision, and peer review.", status: "ACTIVE", timeZone: "Europe/London", startsOn: new Date("2026-09-10T00:00:00.000Z"), endsOn: new Date("2027-02-10T00:00:00.000Z") },
     });
 
     const roster = [

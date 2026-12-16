@@ -42,6 +42,11 @@ enum AttendanceStatus {
   LATE
   EXCUSED
 }
+enum SessionFileBatchStatus {
+  UPLOADING
+  READY
+  FAILED
+}
 
 model User {
   id String @id @default(cuid())
@@ -58,11 +63,29 @@ model User {
   accounts Account[]
   ownedClasses Class[] @relation("ClassOwner")
   enrollments Enrollment[]
+  gradedEnrollments Enrollment[] @relation("EnrollmentGrader")
+  certificatesUploaded Certificate[] @relation("CertificateUploader")
+  sessionFileBatchesUploaded SessionFileBatch[] @relation("SessionFileBatchUploader")
+  sessionFilesUploaded SessionFile[] @relation("SessionFileUploader")
+  managedDepartments Department[] @relation("DepartmentManager")
   invitationsSent Invitation[] @relation("InvitationSender")
   roles UserRole[] @relation("UserRoleUser")
   rolesAssigned UserRole[] @relation("UserRoleAssigner")
   permissionsGranted RolePermission[] @relation("RolePermissionGranter")
   auditEvents AuditLog[] @relation("AuditActor")
+}
+
+model Department {
+  id String @id @default(cuid())
+  code String @unique
+  name String
+  description String?
+  managerId String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  manager User? @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
+  classes Class[]
+  @@index([managerId])
 }
 
 model Role {
@@ -193,6 +216,7 @@ model AbuseThrottle {
 model Class {
   id String @id @default(cuid())
   ownerId String
+  departmentId String
   title String
   description String?
   status ClassStatus @default(DRAFT)
@@ -202,10 +226,15 @@ model Class {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
   owner User @relation("ClassOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   enrollments Enrollment[]
   invitations Invitation[]
   classSessions ClassSession[]
+  certificates Certificate[]
+  sessionFileBatches SessionFileBatch[]
+  sessionFiles SessionFile[]
   @@index([ownerId, status])
+  @@index([departmentId, status])
 }
 
 model Enrollment {
@@ -215,11 +244,17 @@ model Enrollment {
   status EnrollmentStatus @default(ACTIVE)
   enrolledAt DateTime @default(now()) @db.Timestamptz(3)
   withdrawnAt DateTime? @db.Timestamptz(3)
+  finalGrade Float?
+  gradeReleasedAt DateTime? @db.Timestamptz(3)
+  gradedAt DateTime? @db.Timestamptz(3)
+  gradedById String?
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
   class Class @relation(fields: [classId], references: [id], onDelete: Cascade)
   student User @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  gradedBy User? @relation("EnrollmentGrader", fields: [gradedById], references: [id], onDelete: SetNull)
   attendance Attendance[]
+  certificate Certificate?
   @@unique([classId, studentId])
   @@unique([id, classId])
   @@index([studentId, status])
@@ -258,6 +293,8 @@ model ClassSession {
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
   class Class @relation(fields: [classId], references: [id], onDelete: Cascade)
   attendance Attendance[]
+  sessionFileBatches SessionFileBatch[]
+  sessionFiles SessionFile[]
   @@unique([classId, sequence])
   @@unique([classId, startsAt])
   @@unique([id, classId])
@@ -278,4 +315,68 @@ model Attendance {
   enrollment Enrollment @relation(fields: [enrollmentId, classId], references: [id, classId], onDelete: Cascade)
   @@unique([classSessionId, enrollmentId, moment, segmentNumber])
   @@index([enrollmentId])
+}
+
+model Certificate {
+  id String @id @default(cuid())
+  enrollmentId String @unique
+  classId String
+  fileName String
+  mimeType String
+  size Int
+  data Bytes
+  uploadedById String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  class Class @relation(fields: [classId], references: [id], onDelete: Cascade)
+  uploadedBy User? @relation("CertificateUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  @@index([classId])
+}
+
+model SessionFileBatch {
+  id String @id @default(cuid())
+  classId String
+  classSessionId String
+  uploadedById String?
+  status SessionFileBatchStatus @default(UPLOADING)
+  visibleToStudents Boolean @default(false)
+  storagePath String?
+  zipFileName String
+  manifest Json?
+  originalSize Int @default(0)
+  storedSize Int @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  class Class @relation(fields: [classId], references: [id], onDelete: Cascade)
+  session ClassSession @relation(fields: [classSessionId, classId], references: [id, classId], onDelete: Cascade)
+  uploadedBy User? @relation("SessionFileBatchUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  files SessionFile[]
+  @@index([classSessionId])
+  @@index([classId])
+  @@index([status, createdAt])
+}
+
+model SessionFile {
+  id String @id @default(cuid())
+  batchId String
+  classId String
+  classSessionId String
+  uploadedById String?
+  relativePath String
+  fileName String
+  mimeType String
+  size Int
+  originalSize Int
+  optimized Boolean @default(false)
+  visibleToStudents Boolean @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  batch SessionFileBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  class Class @relation(fields: [classId], references: [id], onDelete: Cascade)
+  session ClassSession @relation(fields: [classSessionId, classId], references: [id, classId], onDelete: Cascade)
+  uploadedBy User? @relation("SessionFileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  @@unique([batchId, relativePath])
+  @@index([classSessionId])
+  @@index([classId])
 }

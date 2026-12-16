@@ -44,7 +44,7 @@ export async function requireClassOwner(userId: string, classId: string) { retur
 export async function requireActiveEnrollment(userId: string, classId: string) {
   const context = await requireAuthorizationContext();
   if (context.id !== userId || !hasPermission(context, "classes.read.enrolled")) inaccessible();
-  const enrollment = await db.enrollment.findFirst({ where: { classId, studentId: userId, status: "ACTIVE", class: { status: { not: "ARCHIVED" } } } });
+  const enrollment = await db.enrollment.findFirst({ where: { classId, studentId: userId, status: "ACTIVE" } });
   return enrollment ?? inaccessible();
 }
 
@@ -54,7 +54,7 @@ export async function requireClassAccess(userId: string, classId: string) {
   const classRecord = await db.class.findUnique({ where: { id: classId } });
   if (!classRecord) inaccessible();
   if (hasPermission(context, "classes.read.all") || (classRecord.ownerId === userId && hasPermission(context, "classes.read.own"))) return { classRecord, role: classRecord.ownerId === userId ? "OWNER" as const : "ADMIN" as const, enrollment: null };
-  if (!hasPermission(context, "classes.read.enrolled") || classRecord.status === "ARCHIVED") inaccessible();
+  if (!hasPermission(context, "classes.read.enrolled")) inaccessible();
   const enrollment = await db.enrollment.findFirst({ where: { classId, studentId: userId, status: "ACTIVE" } });
   if (!enrollment) inaccessible();
   return { classRecord, role: "STUDENT" as const, enrollment };
