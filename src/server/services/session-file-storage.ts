@@ -1,4 +1,8 @@
 import "server-only";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { createContext, runInNewContext } from "node:vm";
 import { readPuterAuthToken } from "@/server/env";
 import { SessionFileStorageError } from "@/server/services/session-file-errors";
 
@@ -41,16 +45,43 @@ function mapStorageError(error: unknown): SessionFileStorageError {
   return new SessionFileStorageError("Puter storage request failed");
 }
 
+function resolvePuterBundlePath(): string {
+  const requireFromApp = createRequire(resolve(process.cwd(), "package.json"));
+  const packageRoot = resolve(dirname(requireFromApp.resolve("@heyputer/puter.js/src/init.cjs")), "..");
+  return join(packageRoot, "dist", "puter.cjs");
+}
+
+function initializePuter(token: string): PuterLike {
+  const code = readFileSync(resolvePuterBundlePath(), "utf8");
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const context: Record<string, unknown> = {
+    PUTER_API_ORIGIN: globals.PUTER_API_ORIGIN,
+    PUTER_ORIGIN: globals.PUTER_ORIGIN,
+  };
+  Object.getOwnPropertyNames(globalThis).forEach((name) => {
+    try { context[name] = globals[name]; } catch { /* skip inaccessible globals */ }
+  });
+  context.globalThis = context;
+  const vmContext = createContext(context);
+  runInNewContext(code, vmContext);
+  const client = context.puter as (PuterLike & { setAuthToken?: (value: string) => void }) | undefined;
+  if (!client?.fs || typeof client.fs.write !== "function") throw new Error("Puter bundle did not initialize");
+  if (typeof client.setAuthToken === "function") client.setAuthToken(token);
+  else throw new Error("Puter client does not support auth tokens");
+  return client;
+}
+
 async function getPuter(): Promise<PuterLike> {
   const token = readPuterAuthToken();
   if (!token) throw new SessionFileStorageError("File storage is not configured");
   if (cached?.token === token) return cached.client;
   try {
-    const puterModule = await import("@heyputer/puter.js/src/init.cjs");
-    const client = puterModule.init(token) as unknown as PuterLike;
+    const client = initializePuter(token);
     cached = { token, client };
     return client;
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
+    console.error(`[session-files] Puter initialization failed: ${message}`);
     throw new SessionFileStorageError("File storage could not be initialized");
   }
 }
